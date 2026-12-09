@@ -1,6 +1,8 @@
 export type AppPermission =
   | "identity.read" | "data.read" | "data.write"
-  | "device.microphone" | "device.camera" | "device.screen" | "clipboard.write";
+  | "device.microphone" | "device.camera" | "device.screen" | "clipboard.write"
+  /** The platform's AI, charged to the AI budget of the member using the application (ADR 0124). */
+  | "ai.generate";
 export type EntityFieldType = "string" | "text" | "number" | "integer" | "boolean" | "date" | "enum" | "file";
 /** What a record holds for a `file` field (ADR 0101). To write one, `{ fileId }` is enough. */
 export interface FileReference { fileId: string; name: string; contentType: string; size: number }
@@ -63,6 +65,40 @@ export interface EntityClient<T extends object> {
   replace(id: string, data: T, expectedRevision: number): Promise<DataRecord<T>>;
   delete(id: string, expectedRevision: number): Promise<void>;
 }
+/** One turn of the exchange sent to the platform's AI. */
+export interface AiMessage { role: "user" | "assistant"; content: string }
+export interface AiRequest {
+  /** Instructions for the model, at most 8,000 characters. */
+  system?: string | null;
+  /** 1 to 20 messages, the last one the member's; 48,000 characters in all. */
+  messages: readonly AiMessage[];
+  /** Longest answer, 1 to 4,096 tokens; 1,024 by default. */
+  maxTokens?: number;
+  /**
+   * The level asked for; "standard" by default. The platform runs the lower of
+   * this and the installation's maximum level, set by the Workspace
+   * administrator ("economy" until they change it), and "economy" in Mode réduit.
+   */
+  level?: AiLevel;
+  /**
+   * @deprecated Send `level` instead. "default" is read as "standard" and
+   * "economy" as "economy". Not both `level` and `model`.
+   */
+  model?: "default" | "economy";
+}
+/** How capable, and how costly for the member's budget, the platform's AI is. Never a model name. */
+export type AiLevel = "economy" | "standard" | "premium";
+export interface AiAnswer {
+  text: string;
+  /** The level that answered: the one allowed, or a lower one the Workspace's AI policy permits. */
+  level: AiLevel;
+  /** The installation's maximum level, set by the Workspace administrator. */
+  maxLevel: AiLevel;
+  /** True when the member has used 90 % of their AI budget and the platform ran "economy". */
+  reducedMode: boolean;
+  /** The member's AI budget after the call; null when it could not be read. */
+  usage: { budgetPercentage: number; resetsAt: string } | null;
+}
 export interface AppClient {
   readonly mode: "live" | "simulation";
   readonly identity: {
@@ -78,12 +114,26 @@ export interface AppClient {
     /** Needs data.read. */
     download(fileId: string): Promise<Blob>;
   };
+  /** Needs ai.generate. No streaming and no tools; the simulator answers without a model. */
+  readonly ai: { generate(request: AiRequest): Promise<AiAnswer> };
   readonly session: { revoke(): Promise<void> };
 }
 export class ZenextiaAppError extends Error {
   readonly code: string; readonly status: number; readonly requestId: string | null;
-  constructor(code: string, message: string, status?: number, requestId?: string | null);
+  /** Machine-readable facts some refusals carry, such as `resetsAt` for an exhausted AI budget; else null. */
+  readonly details: unknown;
+  constructor(code: string, message: string, status?: number, requestId?: string | null, details?: unknown);
 }
+/**
+ * The member's AI budget has reached the platform's ceiling for applications
+ * (HTTP 429): nothing was generated or charged until the budget renews at
+ * `details.resetsAt`. The member's chat is not stopped by it.
+ */
+export type AiBudgetExhaustedError = ZenextiaAppError & {
+  readonly code: "AI_FACTORY_AI_BUDGET_EXHAUSTED"; readonly status: 429;
+  readonly details: { readonly resetsAt: string };
+};
+export function isAiBudgetExhausted(error: unknown): error is AiBudgetExhaustedError;
 export function createAppClient(options: {
   apiOrigin: string; installationId: string;
   accessToken: string | (() => string | Promise<string>); fetch?: typeof globalThis.fetch;
@@ -106,4 +156,10 @@ export function verifyIdentityToken(options: {
 export function createSimulatedApp(options: {
   manifest: AppManifest; installationId?: string;
   member?: AppIdentity["member"]; workspace?: AppIdentity["workspace"];
+  /**
+   * How the simulated `ai.generate` behaves: the installation's maximum level
+   * ("economy" by default), the member's budget percentage (none by default),
+   * its renewal date, and the ceiling from which calls are refused (130).
+   */
+  ai?: { maxLevel?: AiLevel; budgetPercentage?: number | null; resetsAt?: string; hardCeilingPercent?: number };
 }): AppClient;

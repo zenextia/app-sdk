@@ -1,11 +1,22 @@
 export class ZenextiaAppError extends Error {
-  constructor(code, message, status = 0, requestId = null) {
+  constructor(code, message, status = 0, requestId = null, details = null) {
     super(message);
     this.name = "ZenextiaAppError";
     this.code = code;
     this.status = status;
     this.requestId = requestId;
+    // Machine-readable facts of some refusals, such as the date an exhausted
+    // AI budget renews (ADR 0124); null otherwise.
+    this.details = details;
   }
+}
+
+// ADR 0124: the member's AI budget is used up, for applications, until it renews.
+export const AI_BUDGET_EXHAUSTED = "AI_FACTORY_AI_BUDGET_EXHAUSTED";
+
+export function isAiBudgetExhausted(error) {
+  return error instanceof ZenextiaAppError && error.code === AI_BUDGET_EXHAUSTED &&
+    typeof error.details?.resetsAt === "string";
 }
 
 export function fail(code, message, status = 422) {
@@ -114,4 +125,51 @@ export function entityClient(name, execute) {
       id: uuid(id), expectedRevision: revision(expectedRevision),
     }),
   });
+}
+
+// ADR 0124: one question to the platform's AI. The platform checks the same
+// bounds; these refuse an oversized exchange before it leaves the page.
+export const AI_LIMITS = Object.freeze({
+  messages: 20, systemCharacters: 8000, messageCharacters: 16000,
+  totalCharacters: 48000, maxTokens: 4096, defaultMaxTokens: 1024,
+});
+// Levels, lowest first. The platform maps each to models; the application never names one.
+export const AI_LEVELS = Object.freeze(["economy", "standard", "premium"]);
+// Deprecated: the first contract's `model` alias, mapped to its level.
+const DEPRECATED_MODELS = Object.freeze({ default: "standard", economy: "economy" });
+
+// Characters as the platform counts them: code points, not UTF-16 units.
+const characters = (text) => [...text].length;
+
+export function aiRequest(options) {
+  const { system, messages, maxTokens = AI_LIMITS.defaultMaxTokens, level, model, ...rest } = options ?? {};
+  const invalid = (message) => fail("AI_FACTORY_AI_REQUEST_INVALID", message);
+  if (Object.keys(rest).length) invalid("An AI request has system, messages, maxTokens and level only.");
+  if (system !== undefined && system !== null &&
+      (typeof system !== "string" || characters(system) > AI_LIMITS.systemCharacters || system.includes("\u0000"))) {
+    invalid("The system text is a string of at most 8,000 characters.");
+  }
+  if (!Array.isArray(messages) || messages.length < 1 || messages.length > AI_LIMITS.messages) {
+    invalid("An AI request has 1 to 20 messages.");
+  }
+  const exchange = messages.map((message) => {
+    if (!message || typeof message !== "object" || Object.keys(message).some((key) => key !== "role" && key !== "content") ||
+        !["user", "assistant"].includes(message.role) || typeof message.content !== "string" ||
+        !message.content.trim() || message.content.includes("\u0000") ||
+        characters(message.content) > AI_LIMITS.messageCharacters) {
+      invalid("A message has a user or assistant role and 1 to 16,000 characters of text.");
+    }
+    return { role: message.role, content: message.content };
+  });
+  if (exchange.at(-1).role !== "user") invalid("The last message is the member's.");
+  const total = characters(system ?? "") + exchange.reduce((sum, message) => sum + characters(message.content), 0);
+  if (total > AI_LIMITS.totalCharacters) invalid("The exchange exceeds 48,000 characters.");
+  if (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > AI_LIMITS.maxTokens) {
+    invalid("maxTokens is an integer from 1 to 4,096.");
+  }
+  if (level !== undefined && model !== undefined) invalid("Send level only; model is its deprecated alias.");
+  if (level !== undefined && !AI_LEVELS.includes(level)) invalid('The level is "economy", "standard" or "premium".');
+  if (model !== undefined && !Object.hasOwn(DEPRECATED_MODELS, model)) invalid('The deprecated model is "default" or "economy"; send level instead.');
+  const requested = level ?? (model === undefined ? undefined : DEPRECATED_MODELS[model]);
+  return { ...(system == null ? {} : { system }), messages: exchange, maxTokens, ...(requested ? { level: requested } : {}) };
 }

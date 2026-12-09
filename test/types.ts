@@ -1,4 +1,4 @@
-import { createAppClient, createSimulatedApp, verifyIdentityToken, type AppManifest, type DataRecord, type IdentityToken } from "@zenextia/app-sdk";
+import { createAppClient, createSimulatedApp, isAiBudgetExhausted, verifyIdentityToken, type AiAnswer, type AiLevel, type AppManifest, type DataRecord, type IdentityToken } from "@zenextia/app-sdk";
 
 interface Ticket { title: string; status?: "open" | "closed" }
 const app = createAppClient({
@@ -32,3 +32,21 @@ const toolCall = await verifyIdentityToken({
 });
 const callId: string | undefined = toolCall?.tool?.callId;
 void callId;
+const answer: AiAnswer = await app.ai.generate({ system: "Be brief.", messages: [{ role: "user", content: "Hi" }], maxTokens: 256 });
+const answerText: string = answer.text;
+const budget: number | undefined = answer.usage?.budgetPercentage;
+void answerText; void budget;
+// @ts-expect-error The model is an alias the platform resolves, never a provider name.
+app.ai.generate({ messages: [{ role: "user", content: "Hi" }], model: "gpt-4o" });
+// @ts-expect-error A level is economy, standard or premium, never a model.
+app.ai.generate({ messages: [{ role: "user", content: "Hi" }], level: "gpt-4o" });
+const ran: AiLevel = (await app.ai.generate({ messages: [{ role: "user", content: "Hi" }], level: "premium" })).level;
+void ran;
+try {
+  await app.ai.generate({ messages: [{ role: "user", content: "Hi" }] });
+} catch (error) {
+  if (isAiBudgetExhausted(error)) { const renews: string = error.details.resetsAt; void renews; }
+}
+createSimulatedApp({ manifest: { name: "x" } as AppManifest, ai: { maxLevel: "standard", budgetPercentage: 95 } });
+// @ts-expect-error A message speaks as the member or the assistant only.
+app.ai.generate({ messages: [{ role: "system", content: "Hi" }] });

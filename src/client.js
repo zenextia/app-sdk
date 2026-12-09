@@ -1,4 +1,4 @@
-import { apiBase, entityClient, externalOrigin, fail, fileUpload, uuid, ZenextiaAppError } from "./internal.js";
+import { aiRequest, apiBase, entityClient, externalOrigin, fail, fileUpload, uuid, ZenextiaAppError } from "./internal.js";
 
 export function createAppClient({ apiOrigin, installationId, accessToken, fetch: fetcher = globalThis.fetch }) {
   installationId = uuid(installationId);
@@ -38,7 +38,7 @@ export function createAppClient({ apiOrigin, installationId, accessToken, fetch:
       throw new ZenextiaAppError(
         payload?.error?.code ?? "AI_FACTORY_REQUEST_FAILED",
         payload?.error?.message ?? "The application request failed.",
-        response.status, payload?.error?.requestId ?? null,
+        response.status, payload?.error?.requestId ?? null, payload?.error?.details ?? null,
       );
     }
     if (!payload || !Object.hasOwn(payload, "data")) {
@@ -75,7 +75,7 @@ export function createAppClient({ apiOrigin, installationId, accessToken, fetch:
     throw new ZenextiaAppError(
       payload?.error?.code ?? "AI_FACTORY_REQUEST_FAILED",
       payload?.error?.message ?? "The application request failed.",
-      response.status, payload?.error?.requestId ?? null,
+      response.status, payload?.error?.requestId ?? null, payload?.error?.details ?? null,
     );
   }
 
@@ -126,6 +126,8 @@ export function createAppClient({ apiOrigin, installationId, accessToken, fetch:
     data: Object.freeze({ entity: (name) => entityClient(name, execute) }),
     // ADR 0101: files a record's `file` field refers to.
     files: Object.freeze({ upload: async (blob, options) => upload(blob, options), download: async (fileId) => download(fileId) }),
+    // ADR 0124: the platform's AI, charged to the member's AI budget.
+    ai: Object.freeze({ generate: async (options) => request("/ai/messages", "POST", aiRequest(options)) }),
     session: Object.freeze({ revoke: async () => { await request("/session", "DELETE"); closed = true; } }),
   });
 }
