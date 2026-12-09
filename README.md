@@ -68,6 +68,7 @@ Permissions and record types live in the application's `zenextia.app.json`:
 | `device.camera` | Take photos or video (`getUserMedia({ video: true })`). |
 | `device.screen` | Capture the screen or a tab (`getDisplayMedia()`). |
 | `clipboard.write` | Copy to the clipboard (`navigator.clipboard.write*`). |
+| `ai.generate` | Ask the Workspace's AI with `app.ai.generate()`, charged to the member's AI budget (see [The platform's AI](#the-platforms-ai)). |
 
 `externalOrigins` lists up to 10 exact `https://host[:port]` origins (no path
 or wildcard) that the application calls, for example a Supabase project. Once
@@ -290,6 +291,54 @@ if (!identity) return new Response(null, { status: 401 });
 - What you answer is read by the assistant as data. It is not followed as
   instructions.
 
+## The platform's AI
+
+An application that declares `ai.generate`, once a Workspace administrator
+approved it, asks the Workspace's AI one question at a time. It never brings a
+provider key:
+
+```js
+import { isAiBudgetExhausted } from "@zenextia/app-sdk";
+
+try {
+  const answer = await app.ai.generate({
+    system: "Answer in French, in two sentences.",
+    messages: [{ role: "user", content: "Résume les tickets ouverts : …" }],
+    maxTokens: 512,
+    level: "standard",
+  });
+  show(answer.text);
+} catch (error) {
+  if (isAiBudgetExhausted(error)) showRenewal(error.details.resetsAt);
+  else throw error;
+}
+```
+
+- **Who pays.** Each call is charged to the AI budget of the member using the
+  application, like their conversations.
+- **Levels, not models.** Ask for `"economy"`, `"standard"` (the default) or
+  `"premium"`. The Workspace administrator sets the installation's maximum
+  level (`"economy"` until they change it) and Zenextia runs the lower of the
+  two, at a model the Workspace's AI policy allows, or a lower level. The
+  answer is `{ text, level, maxLevel, reducedMode, usage }`; it never names a
+  model. Premium uses the member's budget faster.
+- **Budget.** From 90 % of the member's budget, calls run at `"economy"` and
+  `reducedMode` is `true`. From the platform's ceiling (130 % by default) they
+  are refused before any model runs and nothing is charged:
+  `AI_FACTORY_AI_BUDGET_EXHAUSTED` (429) with `error.details.resetsAt`.
+- **Bounds.** 1 to 20 messages ending with the member's, at most 8,000
+  characters of `system`, 16,000 per message and 48,000 in all, `maxTokens`
+  from 1 to 4,096 (1,024 by default). No streaming, no tool use. Other errors:
+  `AI_FACTORY_AI_REQUEST_INVALID` (422), `AI_FACTORY_QUOTA_EXCEEDED` (429),
+  `AI_POLICY_REQUIRED` and `AI_FACTORY_AI_NOT_AUTHORIZED` (409),
+  `AI_FACTORY_AI_UNAVAILABLE` (503).
+- **Deprecated.** `model: "default"` is sent as `level: "standard"` and
+  `model: "economy"` as `level: "economy"`. Send `level` instead.
+
+The simulator answers `[Simulation] Simulated answer to: …` without calling a
+model. Its `ai` option reproduces the level, Mode réduit and the ceiling:
+`createSimulatedApp({ manifest, ai: { maxLevel: "premium", budgetPercentage: 95 } })`.
+
 ## While developing
 
 ```js
@@ -314,7 +363,7 @@ visible "simulation" label while it is in use (`app.mode === "simulation"`).
   until it is `null`. Records are ordered by identifier, not by date.
 - **Size.** A record's data is at most 32 KiB of JSON.
 - **Errors.** `ZenextiaAppError` carries `code`, `status` and, when available,
-  `requestId`. Show the request ID so support can trace it.
+  `requestId` and `details`. Show the request ID so support can trace it.
 - **No automatic retry of writes.** After a network failure the write may have
   succeeded: read again before trying once more.
 - **Who decides.** Zenextia checks the member's current rights on every call.

@@ -1,13 +1,21 @@
-import { entityClient, fail, fileUpload, isExternalOrigin, uuid } from "./internal.js";
+import { AI_BUDGET_EXHAUSTED, AI_LEVELS, aiRequest, entityClient, fail, fileUpload, isExternalOrigin, uuid, ZenextiaAppError } from "./internal.js";
 
 const TYPES = new Set(["string", "text", "date", "number", "integer", "boolean", "enum", "file"]);
 // Device permissions (ADR 0093) are delegated by the portal; the simulator only accepts their declaration.
-const PERMISSIONS = new Set(["identity.read", "data.read", "data.write", "device.microphone", "device.camera", "device.screen", "clipboard.write"]);
+const PERMISSIONS = new Set(["identity.read", "data.read", "data.write", "device.microphone", "device.camera", "device.screen", "clipboard.write", "ai.generate"]);
 const MANIFEST_KEYS = new Set(["schemaVersion", "sdkMajor", "id", "version", "name", "description", "author", "entrypoint", "icon", "permissions", "entities", "externalOrigins", "tools", "linkOrigins"]);
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,47}$/;
 
-export function createSimulatedApp({ manifest, member = { id: 0, name: "Local member" }, workspace = { id: 0, name: "Local simulation" }, installationId = crypto.randomUUID() }) {
+export function createSimulatedApp({ manifest, member = { id: 0, name: "Local member" }, workspace = { id: 0, name: "Local simulation" }, installationId = crypto.randomUUID(), ai = {} }) {
   installationId = uuid(installationId);
+  // ADR 0124: the installation's maximum level and the member's budget, as the
+  // platform would apply them. Economy and an untouched budget by default.
+  const { maxLevel = "economy", budgetPercentage = null, resetsAt = "2099-01-01T00:00:00.000Z", hardCeilingPercent = 130, ...unknownAi } = ai ?? {};
+  if (Object.keys(unknownAi).length || !AI_LEVELS.includes(maxLevel) ||
+      (budgetPercentage !== null && (typeof budgetPercentage !== "number" || !Number.isFinite(budgetPercentage) || budgetPercentage < 0)) ||
+      typeof resetsAt !== "string" || !Number.isFinite(hardCeilingPercent) || hardCeilingPercent < 90) {
+    fail("AI_FACTORY_INPUT_INVALID", "The simulated AI takes maxLevel, budgetPercentage, resetsAt and hardCeilingPercent (90 or more).");
+  }
   if (!manifest || manifest.schemaVersion !== 1 || manifest.sdkMajor !== 1) {
     fail("MANIFEST_INVALID", "Simulation requires manifest and SDK major 1.");
   }
@@ -194,6 +202,30 @@ export function createSimulatedApp({ manifest, member = { id: 0, name: "Local me
         const file = files.get(uuid(fileId));
         if (!file) fail("AI_FACTORY_FILE_NOT_FOUND", "The file was not found.", 404);
         return file.blob;
+      },
+    }),
+    // ADR 0124: no model is called and nothing is charged. The answer is
+    // fixed by the request and the simulated budget, so a test can assert it:
+    // the lower of the asked level and maxLevel, economy in Mode réduit from
+    // 90 %, and the platform's refusal from the hard ceiling.
+    ai: Object.freeze({
+      generate: async (options) => {
+        requirePermission("ai.generate");
+        const request = aiRequest(options);
+        const percentage = budgetPercentage ?? 0;
+        if (percentage >= hardCeilingPercent) {
+          throw new ZenextiaAppError(AI_BUDGET_EXHAUSTED,
+            "The member's AI budget is used up for applications until it renews.", 429, null, { resetsAt });
+        }
+        const reducedMode = percentage >= 90;
+        const asked = request.level ?? "standard";
+        const level = reducedMode ? "economy" : AI_LEVELS[Math.min(AI_LEVELS.indexOf(asked), AI_LEVELS.indexOf(maxLevel))];
+        const question = [...request.messages.at(-1).content.trim()].slice(0, 200).join("");
+        return {
+          text: `[Simulation] Simulated answer to: ${question}`,
+          level, maxLevel, reducedMode,
+          usage: budgetPercentage === null ? null : { budgetPercentage, resetsAt },
+        };
       },
     }),
     session: Object.freeze({ revoke: async () => { closed = true; } }),

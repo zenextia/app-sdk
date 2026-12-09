@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { createAppClient, createSimulatedApp, verifyIdentityToken, ZenextiaAppError } from "@zenextia/app-sdk";
+import { createAppClient, createSimulatedApp, isAiBudgetExhausted, verifyIdentityToken, ZenextiaAppError } from "@zenextia/app-sdk";
 
 const manifest = JSON.parse(await readFile(new URL("./fixtures/zenextia.app.json", import.meta.url), "utf8"));
 const installationId = "00000000-0000-0000-0000-000000000001";
@@ -305,4 +305,116 @@ test("simulated identity tokens follow the manifest and never pass a real check"
     audience: "https://api.example.org", token: issued.token, fetch: async () => assert.fail("Must not fetch") }), null);
   const withoutIdentity = createSimulatedApp({ manifest: { ...manifest, permissions: ["data.read"], externalOrigins: ["https://api.example.org"] } });
   await assert.rejects(withoutIdentity.identity.token("https://api.example.org"), errorCode("AI_FACTORY_PERMISSION_DENIED"));
+});
+
+test("the platform's AI is one bounded JSON request and its answer is returned as sent (ADR 0124)", async () => {
+  const calls = [];
+  const answer = { text: "Bonjour.", level: "standard", maxLevel: "premium", reducedMode: false,
+    usage: { budgetPercentage: 12.5, resetsAt: "2026-12-31T00:00:00+00:00" } };
+  const app = createAppClient({ ...options, fetch: async (url, init) => { calls.push({ url, init }); return ok(answer); } });
+  assert.deepEqual(await app.ai.generate({ system: "Be brief.", messages: [{ role: "user", content: "Hello" }] }), answer);
+  assert.equal(calls[0].url, `https://api.example.com/ai-factory/runtime/${installationId}/ai/messages`);
+  assert.equal(calls[0].init.method, "POST");
+  assert.equal(calls[0].init.credentials, "omit");
+  assert.deepEqual(JSON.parse(calls[0].init.body), {
+    system: "Be brief.", messages: [{ role: "user", content: "Hello" }], maxTokens: 1024,
+  });
+  await app.ai.generate({ messages: [{ role: "user", content: "Hi" }], maxTokens: 64, level: "premium" });
+  assert.deepEqual(JSON.parse(calls[1].init.body), { messages: [{ role: "user", content: "Hi" }], maxTokens: 64, level: "premium" });
+});
+
+test("the deprecated model alias is sent as its level (ADR 0124)", async () => {
+  const bodies = [];
+  const app = createAppClient({ ...options, fetch: async (_url, init) => { bodies.push(JSON.parse(init.body)); return ok({}); } });
+  const messages = [{ role: "user", content: "Hi" }];
+  await app.ai.generate({ messages, model: "default" });
+  await app.ai.generate({ messages, model: "economy" });
+  assert.deepEqual(bodies.map((body) => body.level), ["standard", "economy"]);
+  assert.ok(bodies.every((body) => !("model" in body)));
+  await assert.rejects(app.ai.generate({ messages, model: "default", level: "premium" }), errorCode("AI_FACTORY_AI_REQUEST_INVALID"));
+  assert.equal(bodies.length, 2);
+});
+
+test("an AI request outside its bounds never reaches the platform (ADR 0124)", async () => {
+  let called = false;
+  const app = createAppClient({ ...options, fetch: async () => { called = true; return ok({}); } });
+  const user = (content) => ({ role: "user", content });
+  for (const request of [
+    undefined, {}, { messages: [] }, { messages: [{ role: "system", content: "x" }] },
+    { messages: [user("x"), { role: "assistant", content: "y" }] },
+    { messages: [user("   ")] }, { messages: [user("a\u0000b")] },
+    { messages: [{ ...user("x"), name: "other" }] },
+    { messages: Array.from({ length: 21 }, () => user("x")) },
+    { messages: [user("x".repeat(16001))] },
+    { messages: [user("x".repeat(16000)), { role: "assistant", content: "y".repeat(16000) }, user("z".repeat(16000))], system: "s" },
+    { system: "x".repeat(8001), messages: [user("x")] },
+    { messages: [user("x")], maxTokens: 0 }, { messages: [user("x")], maxTokens: 4097 }, { messages: [user("x")], maxTokens: 1.5 },
+    { messages: [user("x")], model: "gpt" }, { messages: [user("x")], level: "maximum" }, { messages: [user("x")], level: "Premium" },
+    { messages: [user("x")], tools: [] }, { messages: [user("x")], stream: true },
+  ]) {
+    await assert.rejects(app.ai.generate(request), errorCode("AI_FACTORY_AI_REQUEST_INVALID"), JSON.stringify(request)?.slice(0, 80));
+  }
+  assert.equal(called, false);
+  // Characters are counted as the platform counts them, not in UTF-16 units.
+  await app.ai.generate({ messages: [user("😀".repeat(16000))] });
+  assert.equal(called, true);
+});
+
+test("a refused AI call keeps the platform's code, status and request id (ADR 0124)", async () => {
+  const app = createAppClient({ ...options, fetch: async () => Response.json({ error: {
+    code: "AI_FACTORY_AI_UNAVAILABLE", message: "Try again.", requestId: "request-ai",
+  } }, { status: 503 }) });
+  await assert.rejects(app.ai.generate({ messages: [{ role: "user", content: "Hi" }] }), (error) => {
+    assert.deepEqual([error.code, error.status, error.requestId], ["AI_FACTORY_AI_UNAVAILABLE", 503, "request-ai"]);
+    return true;
+  });
+});
+
+test("an exhausted AI budget is a typed refusal carrying the renewal date (ADR 0124)", async () => {
+  const app = createAppClient({ ...options, fetch: async () => Response.json({ error: {
+    code: "AI_FACTORY_AI_BUDGET_EXHAUSTED", message: "Used up.", requestId: "request-ceiling",
+    details: { resetsAt: "2027-01-01T00:00:00+00:00" },
+  } }, { status: 429 }) });
+  await assert.rejects(app.ai.generate({ messages: [{ role: "user", content: "Hi" }] }), (error) => {
+    assert.ok(isAiBudgetExhausted(error));
+    assert.deepEqual([error.status, error.requestId, error.details], [429, "request-ceiling", { resetsAt: "2027-01-01T00:00:00+00:00" }]);
+    return true;
+  });
+  assert.equal(isAiBudgetExhausted(new ZenextiaAppError("AI_FACTORY_AI_UNAVAILABLE", "x", 503)), false);
+  assert.equal(isAiBudgetExhausted(new Error("AI_FACTORY_AI_BUDGET_EXHAUSTED")), false);
+});
+
+test("the simulator applies the maximum level, Mode réduit and the budget ceiling (ADR 0124)", async () => {
+  const withAi = { ...manifest, permissions: [...manifest.permissions, "ai.generate"] };
+  const ask = (ai, level) => createSimulatedApp({ manifest: withAi, ai }).ai.generate({ messages: [{ role: "user", content: "Hi" }], ...(level ? { level } : {}) });
+  assert.equal((await ask(undefined, "premium")).level, "economy");
+  assert.equal((await ask({ maxLevel: "premium" })).level, "standard");
+  assert.equal((await ask({ maxLevel: "premium" }, "premium")).level, "premium");
+  assert.equal((await ask({ maxLevel: "standard" }, "premium")).level, "standard");
+  assert.equal((await ask({ maxLevel: "premium", budgetPercentage: 89.99 }, "premium")).level, "premium");
+  const reduced = await ask({ maxLevel: "premium", budgetPercentage: 90 }, "premium");
+  assert.deepEqual([reduced.level, reduced.maxLevel, reduced.reducedMode], ["economy", "premium", true]);
+  assert.equal((await ask({ maxLevel: "premium", budgetPercentage: 129.99 }, "premium")).level, "economy");
+  for (const budgetPercentage of [130, 250]) {
+    await assert.rejects(ask({ budgetPercentage, resetsAt: "2027-01-01T00:00:00.000Z" }), (error) => {
+      assert.ok(isAiBudgetExhausted(error));
+      assert.deepEqual([error.status, error.details], [429, { resetsAt: "2027-01-01T00:00:00.000Z" }]);
+      return true;
+    });
+  }
+  assert.equal((await ask({ budgetPercentage: 150, hardCeilingPercent: 200 })).reducedMode, true);
+  assert.throws(() => createSimulatedApp({ manifest: withAi, ai: { maxLevel: "maximum" } }), errorCode("AI_FACTORY_INPUT_INVALID"));
+});
+
+test("the simulator answers an AI call deterministically and only when the manifest asks for it (ADR 0124)", async () => {
+  const request = { messages: [{ role: "user", content: "Combien de tickets ?" }] };
+  await assert.rejects(createSimulatedApp({ manifest }).ai.generate(request), errorCode("AI_FACTORY_PERMISSION_DENIED"));
+  const app = createSimulatedApp({ manifest: { ...manifest, permissions: [...manifest.permissions, "ai.generate"] } });
+  const expected = { text: "[Simulation] Simulated answer to: Combien de tickets ?", level: "economy", maxLevel: "economy",
+    reducedMode: false, usage: null };
+  assert.deepEqual(await app.ai.generate(request), expected);
+  assert.deepEqual(await app.ai.generate(request), expected);
+  await assert.rejects(app.ai.generate({ messages: [] }), errorCode("AI_FACTORY_AI_REQUEST_INVALID"));
+  await app.session.revoke();
+  await assert.rejects(app.ai.generate(request), errorCode("AI_FACTORY_SESSION_INVALID"));
 });

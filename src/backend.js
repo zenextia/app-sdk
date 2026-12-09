@@ -43,7 +43,7 @@ export async function verifyIdentityToken({ apiOrigin, installationId, audience,
     throw new ZenextiaAppError(
       payload?.error?.code ?? "AI_FACTORY_REQUEST_FAILED",
       payload?.error?.message ?? "The identity check failed.",
-      response.status, payload?.error?.requestId ?? null,
+      response.status, payload?.error?.requestId ?? null, payload?.error?.details ?? null,
     );
   }
   const verified = payload?.data;

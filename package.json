@@ -1,7 +1,7 @@
 {
   "name": "@zenextia/app-sdk",
-  "version": "0.6.0",
-  "description": "Identity and shared data for applications published on Zenextia.",
+  "version": "0.7.0",
+  "description": "Identity, shared data and the platform's AI for applications published on Zenextia.",
   "keywords": [
     "zenextia",
     "ai-factory",
