@@ -18,6 +18,8 @@ export interface AppManifest {
   entities?: readonly { entityType: string; label: string; fields: readonly EntityField[] }[];
   /** Exact https origins the administrator approves (ADR 0093). */
   externalOrigins?: readonly string[];
+  /** Exact https origins of sites the portal may open in a new tab with `openUrl` (ADR 0102). */
+  linkOrigins?: readonly string[];
   /** Tools the assistant may call for a member, once an administrator approved them (ADR 0100). */
   tools?: readonly AppTool[];
 }
@@ -30,7 +32,8 @@ export interface AppTool {
   name: string; description: string; mode: "read" | "write";
   input?: readonly AppToolParameter[];
   target:
-    | { type: "records"; entityType: string; operation: "list" | "get" | "create" | "replace" }
+    /** `update` changes only the fields the assistant gives; `delete` removes one record (ADR 0126). */
+    | { type: "records"; entityType: string; operation: "list" | "get" | "create" | "replace" | "update" | "delete" }
     | { type: "endpoint"; url: string };
 }
 export interface AppIdentity {
@@ -106,7 +109,18 @@ export interface AppClient {
     /** Needs identity.read; `audience` is one of the approved externalOrigins. */
     token(audience: string): Promise<IdentityToken>;
   };
-  readonly data: { entity<T extends object = Record<string, unknown>>(name: string): EntityClient<T> };
+  readonly data: {
+    entity<T extends object = Record<string, unknown>>(name: string): EntityClient<T>;
+    /**
+     * Calls `listener` when the portal says the application's records changed
+     * outside it: the assistant ran one of its write tools (ADR 0126). No data
+     * comes with it: read again what the screen shows. Returns the function
+     * that stops listening. Only an application opened from the portal
+     * (`connectToPortal`) is told; a change made from another device or an
+     * external agent sends nothing.
+     */
+    onChange(listener: () => void): () => void;
+  };
   /** Files kept by Zenextia for a record's `file` field: 8 MB at most, held by one record. */
   readonly files: {
     /** Needs data.write. The reference goes in a record; an upload no record takes is removed after a day. */
@@ -162,4 +176,8 @@ export function createSimulatedApp(options: {
    * its renewal date, and the ceiling from which calls are refused (130).
    */
   ai?: { maxLevel?: AiLevel; budgetPercentage?: number | null; resetsAt?: string; hardCeilingPercent?: number };
-}): AppClient;
+}): SimulatedAppClient;
+export interface SimulatedAppClient extends AppClient {
+  /** Calls the `data.onChange` listeners, as the portal does after the assistant changed the records. */
+  simulateDataChange(): void;
+}

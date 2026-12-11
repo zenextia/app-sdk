@@ -1,4 +1,4 @@
-import { aiRequest, apiBase, entityClient, externalOrigin, fail, fileUpload, uuid, ZenextiaAppError } from "./internal.js";
+import { aiRequest, apiBase, changeListeners, entityClient, externalOrigin, fail, fileUpload, uuid, ZenextiaAppError } from "./internal.js";
 
 export function createAppClient({ apiOrigin, installationId, accessToken, fetch: fetcher = globalThis.fetch }) {
   installationId = uuid(installationId);
@@ -123,7 +123,8 @@ export function createAppClient({ apiOrigin, installationId, accessToken, fetch:
       // ADR 0094: a five-minute proof of the member for one approved back-end.
       token: async (audience) => request("/identity/token", "POST", { audience: externalOrigin(audience) }),
     }),
-    data: Object.freeze({ entity: (name) => entityClient(name, execute) }),
+    // ADR 0126: only the portal says records changed; connectToPortal wires it.
+    data: Object.freeze({ entity: (name) => entityClient(name, execute), onChange: changeListeners().onChange }),
     // ADR 0101: files a record's `file` field refers to.
     files: Object.freeze({ upload: async (blob, options) => upload(blob, options), download: async (fileId) => download(fileId) }),
     // ADR 0124: the platform's AI, charged to the member's AI budget.

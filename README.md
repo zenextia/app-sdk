@@ -26,7 +26,8 @@ npm install @zenextia/app-sdk
    Un back-end à vous ? `app.identity.token(...)` côté application et
    `verifyIdentityToken(...)` côté serveur (section « Your own back-end »).
    Des actions que l'assistant Zenextia peut lancer pour un membre ? Déclarez
-   des `tools` (section « Tools the assistant can call »).
+   des `tools` (section « Tools the assistant can call ») et relisez vos
+   données dans `app.data.onChange(...)` quand l'assistant les a modifiées.
 4. Envoyez l'application avec `npx @zenextia/cli deploy`. Un administrateur de
    l'espace valide ensuite les permissions demandées.
 
@@ -204,8 +205,11 @@ if (!identity) return new Response(null, { status: 401 });
 
 An application can publish tools: actions the Zenextia assistant, or a
 member's own agent connected to Zenextia, runs for a member who asks in plain
-words ("file this invoice in the subscriptions application"). Declare them in
-`zenextia.app.json`:
+words ("file this invoice in the subscriptions application"). Once an
+administrator approved at least one of them, the assistant (Zechat) sits in a
+panel beside the open application: the member speaks or types there without
+leaving the screen, and the assistant knows which application is open. Declare
+the tools in `zenextia.app.json`:
 
 ```json
 "tools": [
@@ -234,9 +238,13 @@ words ("file this invoice in the subscriptions application"). Declare them in
   what the tool does and when to use it.
 - `mode` is `read` or `write`. A read answers at once. A write is shown to the
   member as a card with the exact values, and runs only when they approve it.
-- A `records` target runs `list`, `get`, `create` or `replace` on one of your
-  `entities`. It needs `data.read` or `data.write` and declares no `input`:
-  the entity's fields are its parameters.
+- A `records` target runs `list`, `get`, `create`, `replace`, `update` or
+  `delete` on one of your `entities`. It needs `data.read` (`list`, `get`) or
+  `data.write` and declares no `input`: the entity's fields are its
+  parameters. `update` changes only the fields the assistant gives and keeps
+  the others; the platform merges them into the record and checks the result
+  like a replacement. `delete` removes one record. Both are `write` tools: the
+  card shows what changes, or the record that goes away.
 - An `endpoint` target is a route of your own back-end. Its origin must be in
   `externalOrigins`, and it needs `identity.read`. `input` lists up to 30
   parameters: the field types, plus `file` for one document the member can
@@ -246,6 +254,32 @@ words ("file this invoice in the subscriptions application"). Declare them in
 - An administrator approves each tool, version by version. A tool is offered
   only to members whose role opens the application with the matching read or
   write right.
+
+### When the assistant changed your records
+
+The application is open while the assistant works, so tell it to read again.
+`data.onChange` calls your listener when the portal says the application's
+records changed outside it. No data comes with the call:
+
+```js
+const lines = app.data.entity("line");
+async function refresh() { render((await lines.list({ pageSize: 100 })).items); }
+
+const stop = app.data.onChange(refresh); // stop() ends it
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+await refresh();
+```
+
+- It is a courtesy, not a guarantee. A change approved from an external agent
+  or on another device sends nothing: also read again when the tab comes back
+  into view, as above.
+- It is not called for the application's own writes, and only in an
+  application opened from Zenextia (`connectToPortal`).
+- Prefer one record per thing the member may ask to add or remove (one record
+  per line item, not one large record holding a list): "add X" and "remove Y"
+  are then a `create` and a `delete`, each with a card that says exactly that.
+
+### Tools on your own back-end
 
 Zenextia calls an `endpoint` tool from its servers, for one member:
 
@@ -352,6 +386,10 @@ The simulator offers the same calls with an in-memory store and a fictitious
 member and Workspace. It checks declared fields, required values, enums,
 permissions and revisions; it does not reproduce a Workspace's roles. Show a
 visible "simulation" label while it is in use (`app.mode === "simulation"`).
+
+Tools are not run by the simulator. To exercise a `data.onChange` listener,
+write to the store as the assistant would, then call
+`app.simulateDataChange()`: it calls the listeners as the portal does.
 
 ## Rules worth knowing
 

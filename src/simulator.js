@@ -1,10 +1,12 @@
-import { AI_BUDGET_EXHAUSTED, AI_LEVELS, aiRequest, entityClient, fail, fileUpload, isExternalOrigin, uuid, ZenextiaAppError } from "./internal.js";
+import { AI_BUDGET_EXHAUSTED, AI_LEVELS, aiRequest, changeListeners, entityClient, fail, fileUpload, isExternalOrigin, uuid, ZenextiaAppError } from "./internal.js";
 
 const TYPES = new Set(["string", "text", "date", "number", "integer", "boolean", "enum", "file"]);
 // Device permissions (ADR 0093) are delegated by the portal; the simulator only accepts their declaration.
 const PERMISSIONS = new Set(["identity.read", "data.read", "data.write", "device.microphone", "device.camera", "device.screen", "clipboard.write", "ai.generate"]);
 const MANIFEST_KEYS = new Set(["schemaVersion", "sdkMajor", "id", "version", "name", "description", "author", "entrypoint", "icon", "permissions", "entities", "externalOrigins", "tools", "linkOrigins"]);
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,47}$/;
+// ADR 0100 and 0126: what a records tool may do.
+const RECORD_OPERATIONS = new Set(["list", "get", "create", "replace", "update", "delete"]);
 
 export function createSimulatedApp({ manifest, member = { id: 0, name: "Local member" }, workspace = { id: 0, name: "Local simulation" }, installationId = crypto.randomUUID(), ai = {} }) {
   installationId = uuid(installationId);
@@ -51,8 +53,9 @@ export function createSimulatedApp({ manifest, member = { id: 0, name: "Local me
   if (!Array.isArray(tools) || tools.length > 20 ||
       new Set(tools.map((tool) => tool?.name)).size !== tools.length ||
       tools.some((tool) => !tool || !TOOL_NAME.test(tool.name) || !["read", "write"].includes(tool.mode) ||
-        !["records", "endpoint"].includes(tool.target?.type))) {
-    fail("MANIFEST_INVALID", "Tools have a unique lowercase name, a mode and a records or endpoint target.");
+        !["records", "endpoint"].includes(tool.target?.type) ||
+        (tool.target.type === "records" && !RECORD_OPERATIONS.has(tool.target.operation)))) {
+    fail("MANIFEST_INVALID", "Tools have a unique lowercase name, a mode and a records (list, get, create, replace, update or delete) or endpoint target.");
   }
   const entities = new Map();
   if ((manifest.entities?.length ?? 0) > 32 || Boolean(manifest.entities?.length) !==
@@ -82,6 +85,7 @@ export function createSimulatedApp({ manifest, member = { id: 0, name: "Local me
     entities.set(entity.entityType, { fields, records: new Map() });
   }
   let closed = false;
+  const changes = changeListeners();
   function requirePermission(permission) {
     if (closed) fail("AI_FACTORY_SESSION_INVALID", "The simulated session was revoked.", 401);
     if (!permissions.has(permission)) fail("AI_FACTORY_PERMISSION_DENIED", "The manifest does not request this permission.", 403);
@@ -187,7 +191,10 @@ export function createSimulatedApp({ manifest, member = { id: 0, name: "Local me
         return { token: `zaf_i_simulated.${crypto.randomUUID()}`, tokenType: "ZenextiaIdentity", audience, expiresIn: 300 };
       },
     }),
-    data: Object.freeze({ entity: (name) => entityClient(name, execute) }),
+    data: Object.freeze({ entity: (name) => entityClient(name, execute), onChange: changes.onChange }),
+    // ADR 0126: what the portal does after the assistant changed the records.
+    // It changes nothing itself: write to the store first, then call it.
+    simulateDataChange: () => { if (!closed) changes.emit(); },
     files: Object.freeze({
       upload: async (blob, options) => {
         requireFiles("data.write");
