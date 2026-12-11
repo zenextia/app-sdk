@@ -50,3 +50,16 @@ try {
 createSimulatedApp({ manifest: { name: "x" } as AppManifest, ai: { maxLevel: "standard", budgetPercentage: 95 } });
 // @ts-expect-error A message speaks as the member or the assistant only.
 app.ai.generate({ messages: [{ role: "system", content: "Hi" }] });
+const stopListening: () => void = app.data.onChange(() => { void app.data.entity<Ticket>("ticket").list(); });
+stopListening();
+simulated.simulateDataChange();
+// @ts-expect-error Only the simulator can pretend the portal reported a change.
+app.simulateDataChange();
+const withLinks: AppManifest = { ...manifest, linkOrigins: ["https://www.linkedin.com"], tools: [
+  { name: "update_ticket", description: "Change a ticket.", mode: "write", target: { type: "records", entityType: "ticket", operation: "update" } },
+  { name: "delete_ticket", description: "Remove a ticket.", mode: "write", target: { type: "records", entityType: "ticket", operation: "delete" } },
+] };
+void withLinks;
+// @ts-expect-error A records tool runs one of the six operations.
+const unknownOperation: AppManifest["tools"] = [{ name: "x", description: "x", mode: "write", target: { type: "records", entityType: "ticket", operation: "patch" } }];
+void unknownOperation;

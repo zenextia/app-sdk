@@ -127,6 +127,25 @@ export function entityClient(name, execute) {
   });
 }
 
+// ADR 0126: listeners told that records changed outside the application. One
+// that throws is reported and never stops the others.
+export function changeListeners() {
+  const listeners = new Set();
+  return Object.freeze({
+    onChange(listener) {
+      if (typeof listener !== "function") fail("AI_FACTORY_INPUT_INVALID", "Expected a listener function.");
+      const entry = { listener };
+      listeners.add(entry);
+      return () => { listeners.delete(entry); };
+    },
+    emit() {
+      for (const { listener } of [...listeners]) {
+        try { listener(); } catch (error) { globalThis.reportError?.(error); }
+      }
+    },
+  });
+}
+
 // ADR 0124: one question to the platform's AI. The platform checks the same
 // bounds; these refuse an oversized exchange before it leaves the page.
 export const AI_LIMITS = Object.freeze({
