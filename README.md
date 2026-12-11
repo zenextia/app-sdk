@@ -236,6 +236,9 @@ the tools in `zenextia.app.json`:
 - Up to 20 tools. `name` is lowercase letters, digits and underscores (at most
   48). `description` is what the assistant and the administrator read: say
   what the tool does and when to use it.
+- `title` is optional (80 characters at most): what the member reads on the
+  approval card, in their language. Give one to every write tool; the name
+  stands in without one.
 - `mode` is `read` or `write`. A read answers at once. A write is shown to the
   member as a card with the exact values, and runs only when they approve it.
 - A `records` target runs `list`, `get`, `create`, `replace`, `update` or

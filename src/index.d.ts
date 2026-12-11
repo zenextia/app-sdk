@@ -30,6 +30,8 @@ export interface AppToolParameter {
 }
 export interface AppTool {
   name: string; description: string; mode: "read" | "write";
+  /** What the member reads on the approval card (80 characters at most); the name stands in without one. */
+  title?: string;
   input?: readonly AppToolParameter[];
   target:
     /** `update` changes only the fields the assistant gives; `delete` removes one record (ADR 0126). */
